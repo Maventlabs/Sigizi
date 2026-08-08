@@ -45,30 +45,63 @@ type Ctx = {
 
 const DEVICE_TOPIC = 'sigizi/timbangan-01/data'
 
-const initial: MqttConfig = {
-  host: 'broker.hivemq.com',
-  port: '8884',
-  protocol: 'wss',
+// =====================================================
+// CLIENT ID GENERATOR
+// =====================================================
+//
+// PENTING:
+// broker.hivemq.com adalah broker PUBLIK yang dipakai
+// banyak orang. Kalau ada 2 client konek dengan Client ID
+// yang SAMA PERSIS, broker akan MEMUTUS koneksi yang lama
+// (sesuai spec MQTT). Ini penyebab paling umum koneksi
+// "putus sendiri" padahal sebelumnya sempat konek.
+//
+// Karena itu Client ID:
+// 1. Dibuat seunik mungkin (crypto random, bukan cuma
+//    Math.random yang gampang collide).
+// 2. TIDAK disimpan permanen di localStorage. Setiap kali
+//    tab/browser dibuka ulang, ID baru dibuat. Ini mencegah
+//    2 tab (atau 2 device browser) memakai ID yang identik
+//    dan saling menendang koneksi satu sama lain.
+//
+// Kalau user mengetik Client ID custom secara manual di
+// form pengaturan, ID itu yang dipakai (dihormati apa
+// adanya) — regenerasi otomatis di atas hanya berlaku untuk
+// nilai default awal.
+// =====================================================
 
-  // Client ID browser dibuat unik
-  clientId:
-    'sigizi-dashboard-' +
-    Math.random()
-      .toString(16)
-      .slice(2, 9),
+function generateClientId(): string {
+  const randomPart =
+    typeof crypto !== 'undefined' &&
+    'randomUUID' in crypto
+      ? crypto.randomUUID().slice(0, 12)
+      : Math.random().toString(16).slice(2, 10) +
+        Math.random().toString(16).slice(2, 6)
 
-  username: '',
-  password: '',
+  // Sisipkan timestamp juga supaya makin kecil
+  // kemungkinan bentrok kalau randomUUID tidak tersedia.
+  const timePart = Date.now().toString(16).slice(-6)
 
-  topics: DEVICE_TOPIC,
+  return `sigizi-dashboard-${timePart}-${randomPart}`
+}
+
+function buildInitialConfig(): MqttConfig {
+  return {
+    host: 'broker.hivemq.com',
+    port: '8884',
+    protocol: 'wss',
+    clientId: generateClientId(),
+    username: '',
+    password: '',
+    topics: DEVICE_TOPIC,
+  }
 }
 
 // =====================================================
 // CONTEXT
 // =====================================================
 
-const Context =
-  createContext<Ctx | null>(null)
+const Context = createContext<Ctx | null>(null)
 
 // =====================================================
 // PAYLOAD DECODER
@@ -82,12 +115,9 @@ function decodePayload(
   }
 
   try {
-    return new TextDecoder(
-      'utf-8',
-      {
-        fatal: false,
-      }
-    )
+    return new TextDecoder('utf-8', {
+      fatal: false,
+    })
       .decode(payload)
       .trim()
   } catch (error) {
@@ -110,173 +140,82 @@ function parseReading(
   let raw = ''
 
   try {
-    // ---------------------------------------------------
-    // Decode payload
-    // ---------------------------------------------------
-
     raw = decodePayload(payload)
-
-    // ---------------------------------------------------
-    // Payload kosong
-    // ---------------------------------------------------
 
     if (!raw) {
       console.warn(
         '[SIGIZI MQTT] Payload kosong, diabaikan.'
       )
-
       return null
     }
 
-    // ---------------------------------------------------
-    // DEBUG RAW PAYLOAD
-    // ---------------------------------------------------
-
-    console.log(
-      '[SIGIZI MQTT] RAW PAYLOAD:',
-      raw
-    )
-
+    console.log('[SIGIZI MQTT] RAW PAYLOAD:', raw)
     console.log(
       '[SIGIZI MQTT] PAYLOAD LENGTH:',
       raw.length
     )
 
-    // ---------------------------------------------------
-    // JSON PARSE
-    // ---------------------------------------------------
+    const data: unknown = JSON.parse(raw)
 
-    const data: unknown =
-      JSON.parse(raw)
-
-    // ---------------------------------------------------
-    // Pastikan object
-    // ---------------------------------------------------
-
-    if (
-      !data ||
-      typeof data !== 'object'
-    ) {
-      throw new Error(
-        'payload bukan object JSON'
-      )
+    if (!data || typeof data !== 'object') {
+      throw new Error('payload bukan object JSON')
     }
 
-    const value =
-      data as Record<
-        string,
-        unknown
-      >
-
-    // ---------------------------------------------------
-    // VALIDASI BERAT
-    // ---------------------------------------------------
+    const value = data as Record<string, unknown>
 
     if (
-      typeof value.berat !==
-        'number' ||
-      !Number.isFinite(
-        value.berat
-      )
+      typeof value.berat !== 'number' ||
+      !Number.isFinite(value.berat)
     ) {
-      throw new Error(
-        'berat harus number'
-      )
+      throw new Error('berat harus number')
     }
 
-    // ---------------------------------------------------
-    // VALIDASI TINGGI
-    // ---------------------------------------------------
-
     if (
-      typeof value.tinggi !==
-        'number' ||
-      !Number.isFinite(
-        value.tinggi
-      )
+      typeof value.tinggi !== 'number' ||
+      !Number.isFinite(value.tinggi)
     ) {
-      throw new Error(
-        'tinggi harus number'
-      )
+      throw new Error('tinggi harus number')
     }
 
-    // ---------------------------------------------------
-    // VALIDASI ID ANAK
-    // ---------------------------------------------------
-
     if (
-      typeof value.id_anak !==
-        'string' ||
+      typeof value.id_anak !== 'string' ||
       !value.id_anak.trim()
     ) {
-      throw new Error(
-        'id_anak harus string'
-      )
+      throw new Error('id_anak harus string')
     }
-
-    // ---------------------------------------------------
-    // VALIDASI TIMESTAMP
-    // ---------------------------------------------------
 
     if (
-      typeof value.timestamp !==
-        'string' ||
+      typeof value.timestamp !== 'string' ||
       !value.timestamp.trim()
     ) {
-      throw new Error(
-        'timestamp harus string'
-      )
+      throw new Error('timestamp harus string')
     }
-
-    // ---------------------------------------------------
-    // RETURN READING
-    // ---------------------------------------------------
 
     return {
       weight: value.berat,
-
       height: value.tinggi,
-
-      childId:
-        value.id_anak,
-
+      childId: value.id_anak,
       deviceId:
-        typeof value.device_id ===
-        'string'
+        typeof value.device_id === 'string'
           ? value.device_id
           : undefined,
-
-      timestamp:
-        value.timestamp,
+      timestamp: value.timestamp,
     }
   } catch (error) {
-    // ---------------------------------------------------
-    // ERROR DEBUG
-    // ---------------------------------------------------
-
     console.error(
       '[SIGIZI MQTT] JSON PARSE ERROR:',
       error
     )
-
     console.error(
       '[SIGIZI MQTT] RAW PAYLOAD:',
       JSON.stringify(raw)
     )
 
-    // ---------------------------------------------------
-    // Lempar error ke message handler
-    // ---------------------------------------------------
-
-    if (
-      error instanceof Error
-    ) {
+    if (error instanceof Error) {
       throw error
     }
 
-    throw new Error(
-      'Payload JSON tidak valid'
-    )
+    throw new Error('Payload JSON tidak valid')
   }
 }
 
@@ -289,138 +228,86 @@ export function MqttProvider({
 }: {
   children: React.ReactNode
 }) {
-  // ===================================================
-  // STATE
-  // ===================================================
-
-  const [
-    status,
-    setStatus,
-  ] = useState(
-    'Terputus'
-  )
+  const [status, setStatus] = useState('Terputus')
 
   // ===================================================
   // MQTT CONFIG STATE
   // ===================================================
+  //
+  // host/port/protocol/username/password/topics DIPERSIST
+  // ke localStorage seperti biasa. clientId SENGAJA TIDAK
+  // dipersist secara default — lihat penjelasan di
+  // generateClientId() di atas. Kalau user pernah mengetik
+  // clientId custom secara manual, nilai itu tetap dipakai
+  // karena tersimpan bersama config yang lain.
+  // ===================================================
 
-  const [
-    config,
-    setConfig,
-  ] = useState<MqttConfig>(
-    () => {
-      if (
-        typeof window ===
-        'undefined'
-      ) {
-        return initial
-      }
+  const [config, setConfig] = useState<MqttConfig>(() => {
+    const fresh = buildInitialConfig()
 
-      try {
-        const saved =
-          JSON.parse(
-            localStorage.getItem(
-              'sigizi-mqtt'
-            ) || 'null'
-          ) as
-            | Partial<MqttConfig>
-            | null
-
-        // Tidak ada config tersimpan
-        if (!saved) {
-          return initial
-        }
-
-        // ------------------------------------------------
-        // MIGRATION CONFIG LAMA
-        // ------------------------------------------------
-
-        const migrated: MqttConfig =
-          {
-            ...initial,
-            ...saved,
-
-            topics:
-              saved.topics ===
-                'sigizi/demo/data' ||
-              saved.topics ===
-                'sigizi/data'
-                ? DEVICE_TOPIC
-                : (
-                    saved.topics ||
-                    DEVICE_TOPIC
-                  ),
-
-            clientId:
-              saved.clientId ||
-              initial.clientId,
-          }
-
-        localStorage.setItem(
-          'sigizi-mqtt',
-          JSON.stringify(
-            migrated
-          )
-        )
-
-        return migrated
-      } catch (error) {
-        console.warn(
-          '[SIGIZI MQTT] Gagal membaca konfigurasi tersimpan:',
-          error
-        )
-
-        return initial
-      }
+    if (typeof window === 'undefined') {
+      return fresh
     }
-  )
 
-  // ===================================================
-  // READINGS
-  // ===================================================
+    try {
+      const saved = JSON.parse(
+        localStorage.getItem('sigizi-mqtt') || 'null'
+      ) as
+        | (Partial<MqttConfig> & {
+            clientIdIsCustom?: boolean
+          })
+        | null
 
-  const [
-    readings,
-    setReadings,
-  ] = useState<Reading[]>(
-    []
-  )
+      if (!saved) {
+        return fresh
+      }
 
-  // ===================================================
-  // LOGS
-  // ===================================================
+      const migrated: MqttConfig = {
+        ...fresh,
+        ...saved,
 
-  const [
-    logs,
-    setLogs,
-  ] = useState<string[]>(
-    []
-  )
+        topics:
+          saved.topics === 'sigizi/demo/data' ||
+          saved.topics === 'sigizi/data'
+            ? DEVICE_TOPIC
+            : saved.topics || DEVICE_TOPIC,
 
-  // ===================================================
-  // MQTT CLIENT REF
-  // ===================================================
+        // Hanya pakai clientId lama kalau user memang
+        // menandainya sebagai custom. Kalau tidak,
+        // selalu regenerasi ID baru tiap sesi supaya
+        // tidak bentrok dengan tab/sesi lain.
+        clientId: saved.clientIdIsCustom
+          ? saved.clientId || fresh.clientId
+          : fresh.clientId,
+      }
 
-  const client =
-    useRef<MqttClient | null>(
-      null
-    )
+      return migrated
+    } catch (error) {
+      console.warn(
+        '[SIGIZI MQTT] Gagal membaca konfigurasi tersimpan:',
+        error
+      )
 
-  // ===================================================
-  // LOG FUNCTION
-  // ===================================================
+      return fresh
+    }
+  })
 
-  function log(
-    message: string
-  ) {
-    setLogs(
-      (items) =>
-        [
-          `${new Date().toLocaleTimeString(
-            'id-ID'
-          )} — ${message}`,
-          ...items,
-        ].slice(0, 8)
+  const [readings, setReadings] = useState<Reading[]>([])
+  const [logs, setLogs] = useState<string[]>([])
+
+  const client = useRef<MqttClient | null>(null)
+
+  // Menandai apakah "MQTT belum terhubung" sudah dicatat,
+  // supaya tidak spam log tiap kali komponen lain memanggil
+  // status ini berulang-ulang.
+  const wasConnectedRef = useRef(true)
+
+  function log(message: string) {
+    setLogs((items) =>
+      [
+        `${new Date().toLocaleTimeString('id-ID')} — ${message}`,
+        ...items,
+      ].slice(0, 8)
     )
   }
 
@@ -428,422 +315,235 @@ export function MqttProvider({
   // CONNECT
   // ===================================================
 
-  function connect(
-    nextConfig: MqttConfig
-  ) {
-    // ------------------------------------------------
-    // Tutup client lama
-    // ------------------------------------------------
-
+  function connect(nextConfig: MqttConfig) {
     if (client.current) {
       try {
-        client.current.end(
-          true
-        )
+        client.current.end(true)
       } catch {
         // ignore
       }
-
       client.current = null
     }
 
-    // ------------------------------------------------
-    // Simpan config
-    // ------------------------------------------------
+    setConfig(nextConfig)
 
-    setConfig(
-      nextConfig
-    )
-
+    // Simpan config. Tandai clientIdIsCustom = true supaya
+    // ID ini tetap dipakai lagi di sesi berikutnya (user
+    // sudah sengaja menentukan ID sendiri lewat form).
     localStorage.setItem(
       'sigizi-mqtt',
-      JSON.stringify(
-        nextConfig
-      )
+      JSON.stringify({
+        ...nextConfig,
+        clientIdIsCustom: true,
+      })
     )
 
-    // ------------------------------------------------
-    // Status
-    // ------------------------------------------------
-
-    setStatus(
-      'Menghubungkan...'
-    )
-
-    // ------------------------------------------------
-    // MQTT WebSocket URL
-    // ------------------------------------------------
+    setStatus('Menghubungkan...')
 
     const url =
       `${nextConfig.protocol}://` +
       `${nextConfig.host}:` +
       `${nextConfig.port}/mqtt`
 
-    console.log(
-      '[SIGIZI MQTT] Connecting:',
-      url
-    )
-
+    console.log('[SIGIZI MQTT] Connecting:', url)
     console.log(
       '[SIGIZI MQTT] Client ID:',
       nextConfig.clientId
     )
-
-    console.log(
-      '[SIGIZI MQTT] Topic:',
-      nextConfig.topics
-    )
+    console.log('[SIGIZI MQTT] Topic:', nextConfig.topics)
 
     try {
-      // =================================================
-      // CREATE MQTT CLIENT
-      // =================================================
+      const next = mqtt.connect(url, {
+        clientId: nextConfig.clientId,
+        username: nextConfig.username || undefined,
+        password: nextConfig.password || undefined,
+        clean: true,
+        keepalive: 30,
+        reconnectPeriod: 3000,
+        connectTimeout: 10000,
+        protocolVersion: 4,
+      })
 
-      const next =
-        mqtt.connect(
-          url,
-          {
-            clientId:
-              nextConfig.clientId,
-
-            username:
-              nextConfig.username ||
-              undefined,
-
-            password:
-              nextConfig.password ||
-              undefined,
-
-            clean: true,
-
-            keepalive: 30,
-
-            reconnectPeriod: 3000,
-
-            connectTimeout: 10000,
-
-            // ------------------------------------------------
-            // MQTT protocol
-            // ------------------------------------------------
-
-            protocolVersion: 4,
-          }
-        )
-
-      // ------------------------------------------------
-      // Simpan client
-      // ------------------------------------------------
-
-      client.current =
-        next
+      client.current = next
 
       // =================================================
       // CONNECT EVENT
       // =================================================
 
-      next.on(
-        'connect',
-        () => {
-          if (
-            client.current !==
-            next
-          ) {
-            return
-          }
+      next.on('connect', (connack) => {
+        if (client.current !== next) return
 
-          setStatus(
-            'Terhubung'
-          )
+        wasConnectedRef.current = true
+        setStatus('Terhubung')
+        log(`Terhubung ke ${nextConfig.host}`)
 
-          log(
-            `Terhubung ke ${nextConfig.host}`
-          )
+        console.log(
+          '[SIGIZI MQTT] CONNACK sessionPresent:',
+          connack?.sessionPresent
+        )
 
-          // ------------------------------------------------
-          // SUBSCRIBE
-          // ------------------------------------------------
+        const topics = nextConfig.topics
+          .split(',')
+          .map((topic) => topic.trim())
+          .filter(Boolean)
 
-          const topics =
-            nextConfig.topics
-              .split(',')
-              .map(
-                (topic) =>
-                  topic.trim()
+        console.log(
+          '[SIGIZI MQTT] Subscribe topics:',
+          topics
+        )
+
+        topics.forEach((topic) => {
+          next.subscribe(topic, (error, granted) => {
+            if (error) {
+              console.error(
+                '[SIGIZI MQTT] Subscribe error:',
+                error
               )
-              .filter(Boolean)
-
-          console.log(
-            '[SIGIZI MQTT] Subscribe topics:',
-            topics
-          )
-
-          topics.forEach(
-            (topic) => {
-              next.subscribe(
-                topic,
-                (
-                  error
-                ) => {
-                  if (
-                    error
-                  ) {
-                    console.error(
-                      '[SIGIZI MQTT] Subscribe error:',
-                      error
-                    )
-
-                    log(
-                      `Gagal subscribe: ${topic}`
-                    )
-
-                    return
-                  }
-
-                  console.log(
-                    `[SIGIZI MQTT] Subscribe berhasil: ${topic}`
-                  )
-
-                  log(
-                    `Subscribe: ${topic}`
-                  )
-                }
-              )
+              log(`Gagal subscribe: ${topic}`)
+              return
             }
-          )
-        }
-      )
+
+            console.log(
+              `[SIGIZI MQTT] Subscribe berhasil: ${topic}`,
+              granted
+            )
+            log(`Subscribe: ${topic}`)
+          })
+        })
+      })
 
       // =================================================
       // RECONNECT
       // =================================================
 
-      next.on(
-        'reconnect',
-        () => {
-          if (
-            client.current !==
-            next
-          ) {
-            return
-          }
+      next.on('reconnect', () => {
+        if (client.current !== next) return
 
-          setStatus(
-            'Menghubungkan...'
-          )
+        setStatus('Menghubungkan...')
 
-          log(
-            'Mencoba menghubungkan ulang...'
-          )
+        // Log hanya sekali per transisi, bukan tiap
+        // percobaan, supaya tidak spam kalau broker
+        // publiknya sedang tidak stabil.
+        if (wasConnectedRef.current) {
+          log('Koneksi putus. Mencoba menghubungkan ulang...')
+          wasConnectedRef.current = false
         }
-      )
+      })
 
       // =================================================
       // CLOSE
       // =================================================
 
-      next.on(
-        'close',
-        () => {
-          if (
-            client.current !==
-            next
-          ) {
-            return
-          }
+      next.on('close', () => {
+        if (client.current !== next) return
 
-          setStatus(
-            'Terputus'
-          )
+        setStatus('Terputus')
 
-          log(
-            'Koneksi ditutup oleh broker atau jaringan'
-          )
+        if (wasConnectedRef.current) {
+          log('Koneksi ditutup oleh broker atau jaringan')
+          wasConnectedRef.current = false
         }
-      )
+      })
 
       // =================================================
       // OFFLINE
       // =================================================
 
-      next.on(
-        'offline',
-        () => {
-          if (
-            client.current !==
-            next
-          ) {
-            return
-          }
+      next.on('offline', () => {
+        if (client.current !== next) return
 
-          setStatus(
-            'Terputus'
-          )
+        setStatus('Terputus')
 
-          log(
-            'Broker tidak tersedia / client offline'
-          )
+        if (wasConnectedRef.current) {
+          log('Broker tidak tersedia / client offline')
+          wasConnectedRef.current = false
         }
-      )
+      })
 
       // =================================================
       // ERROR
       // =================================================
 
-      next.on(
-        'error',
-        (
-          error
-        ) => {
-          if (
-            client.current !==
-            next
-          ) {
-            return
-          }
+      next.on('error', (error) => {
+        if (client.current !== next) return
 
-          console.error(
-            '[SIGIZI MQTT] MQTT ERROR:',
-            error
-          )
+        // Cetak detail selengkap mungkin untuk diagnosa —
+        // termasuk kode jika tersedia (mis. ECONNRESET,
+        // "Connection refused: not authorized", dll).
+        const code = (error as { code?: string | number })
+          ?.code
 
-          setStatus(
-            'Gagal Terhubung'
-          )
-
-          log(
-            `Kesalahan MQTT: ${error.message}`
-          )
+        console.error('[SIGIZI MQTT] MQTT ERROR:', error)
+        if (code !== undefined) {
+          console.error('[SIGIZI MQTT] ERROR CODE:', code)
         }
-      )
+
+        setStatus('Gagal Terhubung')
+        log(
+          `Kesalahan MQTT: ${error.message}${
+            code !== undefined ? ` (${code})` : ''
+          }`
+        )
+      })
 
       // =================================================
       // MESSAGE
       // =================================================
 
-      next.on(
-        'message',
-        (
-          topic,
-          payload
-        ) => {
-          // ------------------------------------------------
-          // Pastikan ini client aktif
-          // ------------------------------------------------
+      next.on('message', (topic, payload) => {
+        if (client.current !== next) return
 
-          if (
-            client.current !==
-            next
-          ) {
-            return
-          }
+        console.log('[SIGIZI MQTT] MESSAGE RECEIVED')
+        console.log('[SIGIZI MQTT] Topic:', topic)
+        console.log(
+          '[SIGIZI MQTT] Payload type:',
+          typeof payload
+        )
+        console.log(
+          '[SIGIZI MQTT] Payload length:',
+          payload?.length
+        )
 
-          // ------------------------------------------------
-          // DEBUG MESSAGE
-          // ------------------------------------------------
+        try {
+          const reading = parseReading(payload)
 
-          console.log(
-            '[SIGIZI MQTT] MESSAGE RECEIVED'
+          if (!reading) return
+
+          setReadings((items) =>
+            [reading, ...items].slice(0, 30)
+          )
+
+          log(
+            `Diterima: ${reading.weight} kg, ${reading.height} cm`
           )
 
           console.log(
-            '[SIGIZI MQTT] Topic:',
-            topic
+            '[SIGIZI MQTT] READING VALID:',
+            reading
           )
+        } catch (error) {
+          const message =
+            error instanceof Error
+              ? error.message
+              : 'Payload MQTT tidak valid'
 
-          console.log(
-            '[SIGIZI MQTT] Payload type:',
-            typeof payload
-          )
-
-          console.log(
-            '[SIGIZI MQTT] Payload length:',
-            payload?.length
-          )
-
-          try {
-            // ------------------------------------------------
-            // PARSE PAYLOAD
-            // ------------------------------------------------
-
-            const reading =
-              parseReading(
-                payload
-              )
-
-            // Payload kosong
-            if (!reading) {
-              return
-            }
-
-            // ------------------------------------------------
-            // UPDATE READINGS
-            // ------------------------------------------------
-
-            setReadings(
-              (
-                items
-              ) =>
-                [
-                  reading,
-                  ...items,
-                ].slice(0, 30)
-            )
-
-            // ------------------------------------------------
-            // LOG
-            // ------------------------------------------------
-
-            log(
-              `Diterima: ${reading.weight} kg, ${reading.height} cm`
-            )
-
-            console.log(
-              '[SIGIZI MQTT] READING VALID:',
-              reading
-            )
-          } catch (
+          console.error(
+            '[SIGIZI MQTT] Payload rejected:',
             error
-          ) {
-            // ------------------------------------------------
-            // ERROR PAYLOAD
-            // ------------------------------------------------
+          )
 
-            const message =
-              error instanceof
-              Error
-                ? error.message
-                : 'Payload MQTT tidak valid'
-
-            console.error(
-              '[SIGIZI MQTT] Payload rejected:',
-              error
-            )
-
-            log(
-              `Payload ditolak: ${message}`
-            )
-          }
+          log(`Payload ditolak: ${message}`)
         }
-      )
-    } catch (
-      error
-    ) {
-      // =================================================
-      // CONNECT EXCEPTION
-      // =================================================
-
+      })
+    } catch (error) {
       console.error(
         '[SIGIZI MQTT] Connect exception:',
         error
       )
 
-      setStatus(
-        'Gagal Terhubung'
-      )
-
+      setStatus('Gagal Terhubung')
       log(
-        error instanceof
-          Error
+        error instanceof Error
           ? error.message
           : 'Gagal membuat koneksi MQTT'
       )
@@ -855,33 +555,18 @@ export function MqttProvider({
   // =====================================================
 
   function disconnect() {
-    if (
-      client.current
-    ) {
+    if (client.current) {
       try {
-        client.current.end(
-          true
-        )
+        client.current.end(true)
       } catch {
         // ignore
       }
     }
 
-    client.current =
-      null
-
-    setStatus(
-      'Terputus'
-    )
-
-    log(
-      'Koneksi diputuskan'
-    )
+    client.current = null
+    setStatus('Terputus')
+    log('Koneksi diputuskan')
   }
-
-  // =====================================================
-  // PROVIDER
-  // =====================================================
 
   return (
     <Context.Provider
@@ -904,15 +589,10 @@ export function MqttProvider({
 // =====================================================
 
 export function useMqtt() {
-  const context =
-    useContext(
-      Context
-    )
+  const context = useContext(Context)
 
   if (!context) {
-    throw new Error(
-      'useMqtt must be inside MqttProvider'
-    )
+    throw new Error('useMqtt must be inside MqttProvider')
   }
 
   return context
