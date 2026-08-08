@@ -68,7 +68,7 @@ export function MqttProvider({ children }: { children: React.ReactNode }) {
     const url = `${nextConfig.protocol}://${nextConfig.host}:${nextConfig.port}/mqtt`
 
     try {
-      const next = mqtt.connect(url, { clientId: nextConfig.clientId, username: nextConfig.username || undefined, password: nextConfig.password || undefined, reconnectPeriod: 3000, connectTimeout: 8000 })
+      const next = mqtt.connect(url, { clientId: nextConfig.clientId, username: nextConfig.username || undefined, password: nextConfig.password || undefined, clean: true, keepalive: 30, reconnectPeriod: 3000, connectTimeout: 10000 })
       client.current = next
       next.on('connect', () => {
         if (client.current !== next) return
@@ -76,9 +76,10 @@ export function MqttProvider({ children }: { children: React.ReactNode }) {
         log(`Terhubung ke ${nextConfig.host}`)
         nextConfig.topics.split(',').map((topic) => topic.trim()).filter(Boolean).forEach((topic) => next.subscribe(topic))
       })
-      next.on('reconnect', () => { if (client.current === next) setStatus('Menghubungkan...') })
-      next.on('close', () => { if (client.current === next) setStatus('Terputus') })
-      next.on('error', (error) => { if (client.current === next) { setStatus('Gagal Terhubung'); log(`Kesalahan: ${error.message}`) } })
+      next.on('reconnect', () => { if (client.current === next) { setStatus('Menghubungkan...'); log('Mencoba menghubungkan ulang...') } })
+      next.on('close', () => { if (client.current === next) { setStatus('Terputus'); log('Koneksi ditutup oleh broker atau jaringan') } })
+      next.on('offline', () => { if (client.current === next) { setStatus('Terputus'); log('Broker tidak tersedia / client offline') } })
+      next.on('error', (error) => { if (client.current === next) { setStatus('Gagal Terhubung'); log(`Kesalahan MQTT: ${error.message}`) } })
       next.on('message', (_topic, payload) => {
         if (client.current !== next) return
         try {
