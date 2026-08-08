@@ -7,7 +7,8 @@ export type MqttConfig = { host: string; port: string; protocol: 'ws' | 'wss'; c
 export type Reading = { weight: number; height: number; childId?: string; deviceId?: string; timestamp: string }
 type Ctx = { status: string; config: MqttConfig; readings: Reading[]; logs: string[]; connect: (c: MqttConfig) => void; disconnect: () => void }
 
-const initial: MqttConfig = { host: 'broker.hivemq.com', port: '8884', protocol: 'wss', clientId: 'sigizi-' + Math.random().toString(16).slice(2, 9), username: '', password: '', topics: 'sigizi/demo/data' }
+const DEVICE_TOPIC = 'sigizi/timbangan-01/data'
+const initial: MqttConfig = { host: 'broker.hivemq.com', port: '8884', protocol: 'wss', clientId: 'sigizi-dashboard-' + Math.random().toString(16).slice(2, 9), username: '', password: '', topics: DEVICE_TOPIC }
 const Context = createContext<Ctx | null>(null)
 
 function decodePayload(payload: Uint8Array | string): string {
@@ -36,7 +37,23 @@ function parseReading(payload: Uint8Array | string): Reading | null {
 
 export function MqttProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState('Terputus')
-  const [config, setConfig] = useState(initial)
+  const [config, setConfig] = useState(() => {
+    if (typeof window === 'undefined') return initial
+    try {
+      const saved = JSON.parse(localStorage.getItem('sigizi-mqtt') || 'null') as Partial<MqttConfig> | null
+      if (!saved) return initial
+      const migrated = {
+        ...initial,
+        ...saved,
+        topics: saved.topics === 'sigizi/demo/data' || saved.topics === 'sigizi/data' ? DEVICE_TOPIC : (saved.topics || DEVICE_TOPIC),
+        clientId: saved.clientId || initial.clientId,
+      }
+      localStorage.setItem('sigizi-mqtt', JSON.stringify(migrated))
+      return migrated
+    } catch {
+      return initial
+    }
+  })
   const [readings, setReadings] = useState<Reading[]>([])
   const [logs, setLogs] = useState<string[]>([])
   const client = useRef<MqttClient | null>(null)
