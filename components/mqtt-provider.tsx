@@ -1,10 +1,86 @@
 'use client'
-import mqtt,{MqttClient} from 'mqtt'
-import {createContext,useContext,useRef,useState} from 'react'
-export type MqttConfig={host:string;port:string;protocol:'ws'|'wss';clientId:string;username:string;password:string;topics:string}
-export type Reading={weight:number;height:number;childId?:string;deviceId?:string;timestamp:string}
-type Ctx={status:string;config:MqttConfig;readings:Reading[];logs:string[];connect:(c:MqttConfig)=>void;disconnect:()=>void}
-const initial:MqttConfig={host:'broker.hivemq.com',port:'8884',protocol:'wss',clientId:'sigizi-'+Math.random().toString(16).slice(2,9),username:'',password:'',topics:'sigizi/demo/data'}
-const Context=createContext<Ctx|null>(null)
-export function MqttProvider({children}:{children:React.ReactNode}){const [status,setStatus]=useState('Terputus');const [config,setConfig]=useState(initial);const [readings,setReadings]=useState<Reading[]>([]);const [logs,setLogs]=useState<string[]>([]);const client=useRef<MqttClient|null>(null);function log(s:string){setLogs(x=>[`${new Date().toLocaleTimeString('id-ID')} — ${s}`,...x].slice(0,8))}function connect(c:MqttConfig){client.current?.end(true);setConfig(c);localStorage.setItem('sigizi-mqtt',JSON.stringify(c));setStatus('Menghubungkan...');const url=`${c.protocol}://${c.host}:${c.port}/mqtt`;try{const next=mqtt.connect(url,{clientId:c.clientId,username:c.username||undefined,password:c.password||undefined,reconnectPeriod:3000,connectTimeout:8000});client.current=next;next.on('connect',()=>{setStatus('Terhubung');log(`Terhubung ke ${c.host}`);c.topics.split(',').map(x=>x.trim()).filter(Boolean).forEach(t=>next.subscribe(t))});next.on('reconnect',()=>setStatus('Menghubungkan...'));next.on('close',()=>setStatus('Terputus'));next.on('error',e=>{setStatus('Gagal Terhubung');log(`Kesalahan: ${e.message}`)});next.on('message',(_,payload)=>{try{const d=JSON.parse(payload.toString());const weight=Number(d.berat),height=Number(d.tinggi);if(!Number.isFinite(weight)||!Number.isFinite(height)||weight<=0||height<=0)throw new Error('berat/tinggi tidak valid');const r={weight,height,childId:d.id_anak,deviceId:d.id_alat,timestamp:d.timestamp||new Date().toISOString()};setReadings(x=>[r,...x].slice(0,30));log(`Diterima: ${weight} kg, ${height} cm`)}catch(e){log(`Payload ditolak: ${(e as Error).message}`)}})}catch(e){setStatus('Gagal Terhubung');log((e as Error).message)}}function disconnect(){client.current?.end();client.current=null;setStatus('Terputus');log('Koneksi diputuskan')}return <Context.Provider value={{status,config,readings,logs,connect,disconnect}}>{children}</Context.Provider>}
-export function useMqtt(){const c=useContext(Context);if(!c)throw new Error('useMqtt must be inside MqttProvider');return c}
+
+import mqtt, { MqttClient } from 'mqtt'
+import { createContext, useContext, useRef, useState } from 'react'
+
+export type MqttConfig = { host: string; port: string; protocol: 'ws' | 'wss'; clientId: string; username: string; password: string; topics: string }
+export type Reading = { weight: number; height: number; childId?: string; deviceId?: string; timestamp: string }
+type Ctx = { status: string; config: MqttConfig; readings: Reading[]; logs: string[]; connect: (c: MqttConfig) => void; disconnect: () => void }
+
+const initial: MqttConfig = { host: 'broker.hivemq.com', port: '8884', protocol: 'wss', clientId: 'sigizi-' + Math.random().toString(16).slice(2, 9), username: '', password: '', topics: 'sigizi/demo/data' }
+const Context = createContext<Ctx | null>(null)
+
+function decodePayload(payload: Uint8Array | string): string {
+  if (typeof payload === 'string') return payload.trim()
+  return new TextDecoder('utf-8', { fatal: false }).decode(payload).trim()
+}
+
+function parseReading(payload: Uint8Array | string): Reading | null {
+  const raw = decodePayload(payload)
+  if (!raw) return null
+
+  try {
+    const data: unknown = JSON.parse(raw)
+    if (!data || typeof data !== 'object') throw new Error('payload bukan object JSON')
+    const value = data as Record<string, unknown>
+    if (typeof value.berat !== 'number' || !Number.isFinite(value.berat)) throw new Error('berat harus number')
+    if (typeof value.tinggi !== 'number' || !Number.isFinite(value.tinggi)) throw new Error('tinggi harus number')
+    if (typeof value.id_anak !== 'string' || !value.id_anak.trim()) throw new Error('id_anak harus string')
+    if (typeof value.timestamp !== 'string' || !value.timestamp.trim()) throw new Error('timestamp harus string')
+    return { weight: value.berat, height: value.tinggi, childId: value.id_anak, deviceId: typeof value.device_id === 'string' ? value.device_id : undefined, timestamp: value.timestamp }
+  } catch (error) {
+    console.warn('[SIGIZI MQTT] Payload RAW ditolak:', raw)
+    throw error
+  }
+}
+
+export function MqttProvider({ children }: { children: React.ReactNode }) {
+  const [status, setStatus] = useState('Terputus')
+  const [config, setConfig] = useState(initial)
+  const [readings, setReadings] = useState<Reading[]>([])
+  const [logs, setLogs] = useState<string[]>([])
+  const client = useRef<MqttClient | null>(null)
+
+  function log(message: string) { setLogs((items) => [`${new Date().toLocaleTimeString('id-ID')} — ${message}`, ...items].slice(0, 8)) }
+
+  function connect(nextConfig: MqttConfig) {
+    client.current?.end(true)
+    setConfig(nextConfig)
+    localStorage.setItem('sigizi-mqtt', JSON.stringify(nextConfig))
+    setStatus('Menghubungkan...')
+    const url = `${nextConfig.protocol}://${nextConfig.host}:${nextConfig.port}/mqtt`
+
+    try {
+      const next = mqtt.connect(url, { clientId: nextConfig.clientId, username: nextConfig.username || undefined, password: nextConfig.password || undefined, reconnectPeriod: 3000, connectTimeout: 8000 })
+      client.current = next
+      next.on('connect', () => {
+        if (client.current !== next) return
+        setStatus('Terhubung')
+        log(`Terhubung ke ${nextConfig.host}`)
+        nextConfig.topics.split(',').map((topic) => topic.trim()).filter(Boolean).forEach((topic) => next.subscribe(topic))
+      })
+      next.on('reconnect', () => { if (client.current === next) setStatus('Menghubungkan...') })
+      next.on('close', () => { if (client.current === next) setStatus('Terputus') })
+      next.on('error', (error) => { if (client.current === next) { setStatus('Gagal Terhubung'); log(`Kesalahan: ${error.message}`) } })
+      next.on('message', (_topic, payload) => {
+        if (client.current !== next) return
+        try {
+          const reading = parseReading(payload)
+          if (!reading) return
+          setReadings((items) => [reading, ...items].slice(0, 30))
+          log(`Diterima: ${reading.weight} kg, ${reading.height} cm`)
+        } catch (error) {
+          log(`Payload ditolak: ${(error as Error).message}`)
+        }
+      })
+    } catch (error) {
+      setStatus('Gagal Terhubung')
+      log((error as Error).message)
+    }
+  }
+
+  function disconnect() { client.current?.end(); client.current = null; setStatus('Terputus'); log('Koneksi diputuskan') }
+  return <Context.Provider value={{ status, config, readings, logs, connect, disconnect }}>{children}</Context.Provider>
+}
+
+export function useMqtt() { const context = useContext(Context); if (!context) throw new Error('useMqtt must be inside MqttProvider'); return context }
