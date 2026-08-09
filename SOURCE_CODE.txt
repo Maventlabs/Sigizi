@@ -1,0 +1,157 @@
+=================================================
+   SOURCE CODE SIGIZI
+=================================================
+
+File ini berisi daftar lengkap seluruh source code proyek
+SIGIZI beserta isi setiap bagian repository.
+
+-------------------------------------------------
+1. Frontend (PWA)
+   https://github.com/Maventlabs/Sigizi
+
+   Stack    : Next.js 16 (App Router) + React 19
+              + TypeScript 5.7 + Tailwind CSS 4
+              + shadcn/ui + Recharts + MQTT.js (over WebSocket)
+   Deploy   : Vercel — https://sigizi-phi.vercel.app
+
+   ISI REPOSITORY:
+
+   app/
+   ├── (auth)/
+   │   ├── layout.tsx
+   │   ├── login/page.tsx
+   │   ├── signup/page.tsx
+   │   └── reset-password/page.tsx
+   ├── dashboard/
+   │   ├── analytics/page.tsx
+   │   ├── children/
+   │   ├── laporan/page.tsx
+   │   ├── monitoring/page.tsx
+   │   ├── settings/page.tsx
+   │   ├── layout.tsx
+   │   └── page.tsx
+   ├── globals.css
+   ├── layout.tsx
+   ├── not-found.tsx
+   └── page.tsx
+
+   components/
+   ├── auth-form.tsx
+   ├── auth-guard.tsx
+   ├── auth-provider.tsx
+   ├── dashboard-shell.tsx
+   ├── landing-header.tsx
+   ├── landing-visuals.tsx
+   ├── logo.tsx
+   ├── mqtt-provider.tsx
+   └── ui/
+
+   lib/
+   └── data.ts
+
+   public/
+   ├── icons/
+   ├── manifest.json      (PWA manifest)
+   ├── sigizi-new.png     (logo)
+   └── sw.js              (service worker)
+
+   File konfigurasi: next.config.mjs, package.json, tsconfig.json,
+                     postcss.config.mjs, components.json, pnpm-lock.yaml,
+                     .gitignore, README.md
+
+   HALAMAN:
+   /                                     Landing page
+   /login, /signup, /reset-password      Autentikasi (prototype)
+   /dashboard                            Ringkasan operasional
+   /dashboard/children                   Daftar anak
+   /dashboard/children/[id]              Detail pertumbuhan anak
+   /dashboard/children/[id]/recommendations  Rekomendasi tindak lanjut
+   /dashboard/monitoring                 Monitoring MQTT real-time
+   /dashboard/analytics                  Analitik & grafik
+   /dashboard/laporan                    Laporan layanan
+   /dashboard/settings                   Pengaturan MQTT & aplikasi
+
+   CATATAN: Versi frontend saat ini memakai autentikasi lokal
+   berbasis localStorage (kebutuhan prototype). Data IoT masuk
+   via MQTT over WebSocket yang dikonfigurasi di halaman Settings.
+
+-------------------------------------------------
+2. Backend (Microservices)
+   https://github.com/Maventlabs/Sigizi-Backend
+
+   Stack    : Docker Compose + Python (FastAPI, Flask, gemma-service)
+              + Node.js (Baileys WhatsApp) + Ollama (LLM lokal)
+   Jaringan : sigizi-net (bridge)
+
+   ISI REPOSITORY:
+
+   backend/
+   ├── docker-compose.yml          Orkestrasi 5 container
+   ├── .env.example                Template konfigurasi environment
+   ├── README.md                   Panduan utama backend
+   ├── PENJELASAN_ARSITEKTUR.txt   Penjelasan arsitektur (Bahasa Indonesia)
+   ├── CARA_KONEKSI_ANTAR_SERVICE.md  Koneksi antar service + frontend
+   ├── SOURCE_CODE.txt             File ini
+   └── .gitignore
+   │
+   ├── fastapi/                    API gateway (port 8000)
+   │   ├── main.py                 Endpoint REST + pipeline utama
+   │   ├── config.py               Konfigurasi environment
+   │   ├── ml_client.py            HTTP client ke flask-ml
+   │   ├── firestore_client.py     Akses Firebase Firestore
+   │   ├── websocket_handler.py    WebSocket ESP32 (/ws/{device_id})
+   │   ├── requirements.txt
+   │   ├── Dockerfile
+   │   └── data/                   Fallback lokal
+   │       ├── measurements.json
+   │       └── toddlers.json
+   │
+   ├── flask-ml/                   Layanan model ML (port 5001)
+   │   ├── server.py               Server Flask + endpoint /predict
+   │   ├── app.py
+   │   ├── inference.py            Prediksi & perhitungan z-score WHO
+   │   ├── requirements.txt
+   │   ├── Dockerfile
+   │   └── model/
+   │       ├── random_forest_stunting.pkl   Model Random Forest
+   │       ├── gender_encoder.pkl           Encoder jenis kelamin
+   │       └── model_metrics.json          Metrik performa model
+   │
+   ├── gemma-service/              Rekomendasi AI (port 8100)
+   │   ├── main.py                 Endpoint /recommend + /health
+   │   ├── config.py               Konfigurasi provider (ollama/cpp/openai/gemini)
+   │   ├── prompts.py              Template prompt rekomendasi
+   │   ├── providers.py            Implementasi tiap LLM provider
+   │   ├── requirements.txt
+   │   ├── Dockerfile
+   │   └── .env.example
+   │
+   ├── node-whatsapp/              Notifikasi WhatsApp (port 3000)
+   │   ├── server.js               Server Express + /notify + /send-message
+   │   ├── package.json
+   │   ├── package-lock.json
+   │   ├── Dockerfile
+   │   ├── .dockerignore
+   │   ├── .env / .env.example
+   │   ├── routes/
+   │   │   └── reportRoutes.js     Endpoint generate laporan
+   │   └── services/
+   │       ├── driver.js           Pemilih driver: api atau web
+   │       ├── apiService.js       Kirim pesan via WhatsApp API
+   │       ├── templates.js        Template pesan orang tua & nakes
+   │       └── whatsappService.js  Driver web (Baileys + QR login)
+   │
+   └── Random-forest/              Pelatihan model ML
+       ├── train.py                Skrip training Random Forest
+       ├── random_forest_training.ipynb  Notebook training
+       ├── stunting_dataset.csv    Dataset pelatihan
+       └── requirements.txt
+
+   CONTAINER (docker compose):
+   ollama          port 11434   LLM lokal (model gemma4:e4b)
+   gemma-service   port 8100    Rekomendasi AI
+   flask-ml        port 5001    Prediksi stunting (Random Forest)
+   node-whatsapp   port 3000    Notifikasi WhatsApp
+   fastapi         port 8000    API gateway (satu-satunya yang di-expose)
+
+=================================================
